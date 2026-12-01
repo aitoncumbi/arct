@@ -1,6 +1,6 @@
 // Pointer tools: select/move, wall, room, floor, door, window and furniture placement.
 import * as THREE from 'three';
-import { uid, wallLength } from './state.js';
+import { uid, wallLength, levelElevation, levelOf, slabTop } from './state.js';
 import { buildItem, disposeTree, fitOpenings } from './build.js';
 
 const GRID = 0.25;
@@ -30,6 +30,8 @@ export const HINTS = {
   door: 'Hover a wall and click to cut a door into it.',
   window: 'Hover a wall and click to cut a window into it.',
   furniture: 'Pick a piece, then click the plot to place it. R rotates it.',
+  slab: 'Click one corner, then the opposite corner. The slab sits on top of this level: make it bigger than the walls for an overhang or cantilever.',
+  column: 'Click to place a column on this level. It runs up to the slab above.',
 };
 
 export class Tools {
@@ -58,6 +60,10 @@ export class Tools {
   get store() { return this.app.store; }
   get view() { return this.app.view; }
   get project() { return this.store.project; }
+  /** Level being edited and its floor height. */
+  get level() { return this.app.level; }
+  get elev() { return levelElevation(this.project, this.app.level); }
+  get levelH() { return this.project.levels[this.app.level].h; }
 
   set(tool, opt = {}) {
     this.reset();
@@ -92,6 +98,7 @@ export class Tools {
     if (ends) {
       let best = 0.3;
       for (const wall of this.project.walls) {
+        if (levelOf(wall) !== this.level) continue;
         for (const key of ['a', 'b']) {
           if (skip && skip.some((s) => s.wall === wall && s.end === key)) continue;
           const dist = Math.hypot(wall[key].x - p.x, wall[key].z - p.z);
@@ -161,8 +168,8 @@ export class Tools {
     const s = this.project.settings;
     const L = Math.hypot(b.x - a.x, b.z - a.z);
     if (L < 0.01) return;
-    const m = this.previewBox(L + s.wallT, s.wallH, s.wallT, color);
-    m.position.set((a.x + b.x) / 2, s.wallH / 2, (a.z + b.z) / 2);
+    const m = this.previewBox(L + s.wallT, this.levelH, s.wallT, color);
+    m.position.set((a.x + b.x) / 2, this.elev + this.levelH / 2, (a.z + b.z) / 2);
     m.rotation.y = -Math.atan2(b.z - a.z, b.x - a.x);
   }
 
@@ -172,7 +179,7 @@ export class Tools {
       new THREE.MeshBasicMaterial({ color: '#1f6feb', depthTest: false, transparent: true }),
     );
     m.rotation.x = -Math.PI / 2;
-    m.position.set(p.x, 0.03, p.z);
+    m.position.set(p.x, this.elev + 0.03, p.z);
     m.renderOrder = 10;
     this.view.overlay.add(m);
   }
@@ -188,7 +195,7 @@ export class Tools {
     this.press = { x: e.clientX, y: e.clientY, moved: false };
     if (this.tool !== 'select') return;
     const hit = this.pick(e);
-    if (!hit || !['item', 'opening', 'handle'].includes(hit.ref.kind)) return;
+    if (!hit || !['item', 'opening', 'handle', 'column'].includes(hit.ref.kind)) return;
     if (hit.ref.kind !== 'handle') this.store.select(hit.ref);
     this.beginDrag(hit, e);
   }
@@ -197,10 +204,12 @@ export class Tools {
     const p = this.project;
     const ref = hit.ref;
     const drag = { ref, changed: false, controls: this.view.controls };
-    if (ref.kind === 'item') {
-      const item = p.items.find((i) => i.id === ref.id);
-      const g = this.view.groundPoint(e.clientX, e.clientY);
-      if (!item || !g) return;
+    if (ref.kind === 'item' || ref.kind === 'column') {
+      const item = p[ref.kind === 'item' ? 'items' : 'columns'].find((i) => i.id === ref.id);
+      if (!item) return;
+      drag.height = levelElevation(p, levelOf(item));
+      const g = this.view.groundPoint(e.clientX, e.clientY, drag.height);
+      if (!g) return;
       drag.offset = { x: item.x - g.x, z: item.z - g.z };
     } else if (ref.kind === 'handle') {
       const wall = p.walls.find((w) => w.id === ref.wall);
@@ -248,9 +257,9 @@ export class Tools {
     const { drag } = this;
     const p = this.project;
     const ref = drag.ref;
-    if (ref.kind === 'item') {
-      const g = this.view.groundPoint(e.clientX, e.clientY);
-      const item = p.items.find((i) => i.id === ref.id);
+    if (ref.kind === 'item' || ref.kind === 'column') {
+      const g = this.view.groundPoint(e.clientX, e.clientY, drag.height);
+      const item = p[ref.kind === 'item' ? 'items' : 'columns'].find((i) => i.id === ref.id);
       if (!g || !item) return;
       const s = this.snap({ x: g.x + drag.offset.x, z: g.z + drag.offset.z }, { grid: 0.05, ends: false });
       item.x = s.x; item.z = s.z;
@@ -323,16 +332,27 @@ export class Tools {
       const spec = this.opt.preset;
       const { dir } = this.wallFrame(wall);
       const m = this.previewBox(spec.w, spec.h, wall.t + 0.12, ok ? '#1f9d55' : '#d1242f', 0.6);
-      m.position.set(wall.a.x + dir.x * pos, spec.sill + spec.h / 2, wall.a.z + dir.z * pos);
+      const wy = levelElevation(this.project, levelOf(wall));
+      m.position.set(wall.a.x + dir.x * pos, wy + spec.sill + spec.h / 2, wall.a.z + dir.z * pos);
       m.rotation.y = -Math.atan2(dir.z, dir.x);
       this.view.setLabels('tool', [{
-        x: m.position.x, y: spec.sill + spec.h + 0.3, z: m.position.z, kind: 'live',
+        x: m.position.x, y: wy + spec.sill + spec.h + 0.3, z: m.position.z, kind: 'live',
         text: ok ? `${spec.w.toFixed(2)} × ${spec.h.toFixed(2)} m` : 'Does not fit here',
       }]);
       return;
     }
-    const g = this.view.groundPoint(e.clientX, e.clientY);
+    const g = this.view.groundPoint(e.clientX, e.clientY, this.elev);
     if (!g) return;
+    if (t === 'column') {
+      const s = this.snap(g, { grid: 0.05 });
+      const m = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.1, 0.1, this.levelH, 16),
+        new THREE.MeshBasicMaterial({ color: '#1f6feb', transparent: true, opacity: 0.5, depthWrite: false }),
+      );
+      m.position.set(s.x, this.elev + this.levelH / 2, s.z);
+      this.view.overlay.add(m);
+      return;
+    }
     if (t === 'furniture') {
       if (!this.opt.type) return;
       const s = this.snap(g, { grid: 0.05, ends: false });
@@ -344,7 +364,7 @@ export class Tools {
         this.view.overlay.add(this.ghost);
       }
       this.ghost.visible = true;
-      this.ghost.position.set(s.x, 0, s.z);
+      this.ghost.position.set(s.x, this.elev, s.z);
       this.ghost.rotation.y = this.rot;
       return;
     }
@@ -354,20 +374,21 @@ export class Tools {
       this.previewWall(this.chain, s);
       const L = Math.hypot(s.x - this.chain.x, s.z - this.chain.z);
       if (L > 0.01) {
-        this.view.setLabels('tool', [{ x: (s.x + this.chain.x) / 2, y: this.project.settings.wallH + 0.35, z: (s.z + this.chain.z) / 2, text: fmt(L), kind: 'live' }]);
+        this.view.setLabels('tool', [{ x: (s.x + this.chain.x) / 2, y: this.elev + this.levelH + 0.35, z: (s.z + this.chain.z) / 2, text: fmt(L), kind: 'live' }]);
       }
-    } else if ((t === 'room' || t === 'floor') && this.rect) {
+    } else if ((t === 'room' || t === 'floor' || t === 'slab') && this.rect) {
       const a = this.rect;
       const w = Math.abs(s.x - a.x), d = Math.abs(s.z - a.z);
       if (w < 0.01 || d < 0.01) return;
-      const slab = this.previewBox(w, 0.05, d, '#1f6feb', 0.3);
-      slab.position.set((a.x + s.x) / 2, 0.05, (a.z + s.z) / 2);
+      const top = t === 'slab' ? slabTop(this.project, this.level) : this.elev + 0.05;
+      const slab = this.previewBox(w, t === 'slab' ? this.project.levels[this.level].slab : 0.05, d, '#1f6feb', 0.3);
+      slab.position.set((a.x + s.x) / 2, t === 'slab' ? top - this.project.levels[this.level].slab / 2 : top, (a.z + s.z) / 2);
       if (t === 'room') {
         this.previewWall(a, { x: s.x, z: a.z }); this.previewWall({ x: s.x, z: a.z }, s);
         this.previewWall(s, { x: a.x, z: s.z }); this.previewWall({ x: a.x, z: s.z }, a);
       }
       this.view.setLabels('tool', [{
-        x: (a.x + s.x) / 2, y: t === 'room' ? this.project.settings.wallH + 0.35 : 0.3, z: (a.z + s.z) / 2, kind: 'live',
+        x: (a.x + s.x) / 2, y: t === 'room' ? this.elev + this.levelH + 0.35 : t === 'slab' ? top + 0.3 : this.elev + 0.3, z: (a.z + s.z) / 2, kind: 'live',
         text: `${w.toFixed(2)} × ${d.toFixed(2)} m · ${(w * d).toFixed(1)} m²`,
       }]);
     }
@@ -390,12 +411,18 @@ export class Tools {
       this.store.commit();
       return;
     }
-    const g = this.view.groundPoint(e.clientX, e.clientY);
+    const g = this.view.groundPoint(e.clientX, e.clientY, this.elev);
     if (!g) return;
+    if (t === 'column') {
+      const s = this.snap(g, { grid: 0.05 });
+      p.columns.push({ id: uid(), level: this.level, x: s.x, z: s.z, size: 0.2, shape: 'round', color: '#5a4a3a' });
+      this.store.commit();
+      return;
+    }
     if (t === 'furniture') {
       if (!this.opt.type) return;
       const s = this.snap(g, { grid: 0.05, ends: false });
-      p.items.push({ id: uid(), type: this.opt.type, x: s.x, z: s.z, rot: this.rot });
+      p.items.push({ id: uid(), level: this.level, type: this.opt.type, x: s.x, z: s.z, rot: this.rot });
       this.store.commit();
       return;
     }
@@ -421,7 +448,12 @@ export class Tools {
           const c = [a, { x: s.x, z: a.z }, s, { x: a.x, z: s.z }];
           for (let i = 0; i < 4; i++) p.walls.push(this.newWall(c[i], c[(i + 1) % 4]));
         }
-        p.floors.push({ id: uid(), x: (a.x + s.x) / 2, z: (a.z + s.z) / 2, w, d, mat: this.opt.mat || 'wood' });
+        const rect = { x: (a.x + s.x) / 2, z: (a.z + s.z) / 2, w, d };
+        if (t === 'slab') {
+          p.slabs.push({ id: uid(), level: this.level, ...rect, t: p.levels[this.level].slab, top: 'concrete-polished', soffit: 'paint', fascia: 'paint', color: '#f4f2ee' });
+        } else {
+          p.floors.push({ id: uid(), level: this.level, ...rect, mat: this.opt.mat || 'oak-planks' });
+        }
         this.rect = null;
         this.store.commit();
       }
@@ -434,7 +466,10 @@ export class Tools {
 
   newWall(a, b) {
     const s = this.project.settings;
-    return { id: uid(), a: { x: a.x, z: a.z }, b: { x: b.x, z: b.z }, h: s.wallH, t: s.wallT, color: s.wallColor };
+    return {
+      id: uid(), level: this.level, a: { x: a.x, z: a.z }, b: { x: b.x, z: b.z }, h: this.levelH, t: s.wallT, color: s.wallColor,
+      finishOut: s.finishOut || 'paint', finishIn: s.finishIn || 'paint', type: s.wallType || 'solid',
+    };
   }
 
   rotate(step = Math.PI / 4) {

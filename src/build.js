@@ -1,104 +1,43 @@
 // Turns project data (walls, openings, floors, items) into three.js objects.
 import * as THREE from 'three';
 import { buildFurniture, itemDef } from './furniture.js';
+import { TEXTURES, FLOOR_GROUPS, floorKey, texturedMaterial, metricUV, wallMaterials } from './textures.js';
 
 export const HIGHLIGHT = new THREE.Color('#1f6feb');
 
 function highlight(obj) {
   obj.traverse((o) => {
-    if (o.isMesh && o.material.emissive) {
-      o.material.emissive.copy(HIGHLIGHT);
-      o.material.emissiveIntensity = 0.55;
+    if (!o.isMesh) return;
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+      if (!m.emissive) continue;
+      m.emissive.copy(HIGHLIGHT);
+      m.emissiveIntensity = 0.55;
     }
   });
 }
 
+/** Plot ground. Old keys (grass, paving) are kept so saved projects still open. */
 export const GROUNDS = {
-  grass: { name: 'Grass', color: '#8fb573' },
-  gravel: { name: 'Gravel', color: '#bdb6a8' },
-  paving: { name: 'Paving', color: '#c9c7c1' },
-  sand: { name: 'Sand', color: '#dccfa6' },
-  soil: { name: 'Soil', color: '#9a7b5c' },
+  grass: { name: 'Lawn', tex: 'lawn' },
+  meadow: { name: 'Meadow grass', tex: 'meadow' },
+  gravel: { name: 'Gravel', tex: 'gravel' },
+  paving: { name: 'Patio paving', tex: 'patio' },
+  sand: { name: 'Sand', tex: 'sand' },
+  soil: { name: 'Soil', tex: 'soil' },
 };
 
-export const FLOOR_MATS = {
-  wood: 'Timber boards',
-  tile: 'Ceramic tile',
-  carpet: 'Carpet',
-  concrete: 'Polished concrete',
-  marble: 'Marble',
-};
-
-const textures = {};
-function floorTexture(mat) {
-  if (textures[mat]) return textures[mat];
-  const c = document.createElement('canvas');
-  c.width = c.height = 256;
-  const g = c.getContext('2d');
-  const rnd = (() => { let s = 7; return () => ((s = (s * 16807) % 2147483647) / 2147483647); })();
-  if (mat === 'wood') {
-    const tones = ['#c39a6b', '#b98f60', '#caa275', '#b28758', '#c09566'];
-    for (let r = 0; r < 8; r++) {
-      const off = rnd() * 180;
-      for (let k = -1; k < 3; k++) {
-        g.fillStyle = tones[Math.floor(rnd() * tones.length)];
-        g.fillRect(off + k * 180, r * 32, 180, 32);
-        g.fillStyle = 'rgba(70,45,20,.35)';
-        g.fillRect(off + k * 180, r * 32, 1.5, 32);
-      }
-      g.fillStyle = 'rgba(70,45,20,.3)';
-      g.fillRect(0, r * 32, 256, 1.5);
-    }
-  } else if (mat === 'tile') {
-    g.fillStyle = '#e4e2dc'; g.fillRect(0, 0, 256, 256);
-    for (let i = 0; i < 2; i++) for (let j = 0; j < 2; j++) {
-      g.fillStyle = (i + j) % 2 ? '#edebe6' : '#e7e5df';
-      g.fillRect(i * 128 + 2, j * 128 + 2, 124, 124);
-    }
-    g.fillStyle = '#b9b6ad';
-    for (let i = 0; i <= 2; i++) { g.fillRect(i * 128 - 2, 0, 4, 256); g.fillRect(0, i * 128 - 2, 256, 4); }
-  } else {
-    const base = { carpet: '#a9a39b', concrete: '#b9bbbd', marble: '#eceae6' }[mat] || '#cccccc';
-    g.fillStyle = base; g.fillRect(0, 0, 256, 256);
-    const n = mat === 'marble' ? 0 : 5000;
-    for (let i = 0; i < n; i++) {
-      g.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,.08)' : 'rgba(0,0,0,.07)';
-      g.fillRect(rnd() * 256, rnd() * 256, 2, 2);
-    }
-    if (mat === 'marble') {
-      g.strokeStyle = 'rgba(120,125,135,.35)';
-      for (let i = 0; i < 9; i++) {
-        g.lineWidth = 0.6 + rnd() * 1.6;
-        g.beginPath();
-        let x = rnd() * 256, y = 0;
-        g.moveTo(x, y);
-        while (y < 256) { x += (rnd() - 0.5) * 60; y += 20 + rnd() * 30; g.lineTo(x, y); }
-        g.stroke();
-      }
-    }
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
-  textures[mat] = t;
-  return t;
-}
+/** Every floor finish by key, for pickers. */
+export const FLOOR_MATS = Object.fromEntries(Object.values(FLOOR_GROUPS).flat().map((k) => [k, TEXTURES[k].name]));
 
 export function buildFloor(floor, selected) {
-  const map = floorTexture(floor.mat).clone();
-  map.needsUpdate = true;
-  // Textures are drawn at 1 m per repeat (2 m for the larger stone patterns).
-  const scale = floor.mat === 'marble' || floor.mat === 'concrete' ? 0.5 : 1;
-  map.repeat.set(floor.w * scale, floor.d * scale);
-  const mesh = new THREE.Mesh(
-    new THREE.BoxGeometry(floor.w, 0.04, floor.d),
-    new THREE.MeshStandardMaterial({ map, roughness: floor.mat === 'carpet' ? 1 : 0.6 }),
-  );
+  const key = floorKey(floor.mat);
+  const geo = new THREE.BoxGeometry(floor.w, 0.04, floor.d);
+  // UVs in world metres, so neighbouring floors of the same finish continue the pattern.
+  metricUV(geo, TEXTURES[key].size, { x: floor.x, y: 0, z: floor.z });
+  const mesh = new THREE.Mesh(geo, texturedMaterial(key));
   mesh.position.set(floor.x, 0.02, floor.z);
   mesh.receiveShadow = true;
   mesh.userData.ref = { kind: 'floor', id: floor.id };
-  mesh.userData.ownMap = true;
   if (selected) highlight(mesh);
   return mesh;
 }
@@ -173,7 +112,7 @@ export function fitOpenings(wall, openings) {
   return out;
 }
 
-export function buildWall(wall, openings, { maxH = Infinity, selected = false, selectedOpening = null } = {}) {
+export function buildWall(wall, openings, { maxH = Infinity, selected = false, selectedOpening = null, sides = null, ends = null } = {}) {
   const dx = wall.b.x - wall.a.x, dz = wall.b.z - wall.a.z;
   const L = Math.hypot(dx, dz);
   const g = new THREE.Group();
@@ -182,16 +121,28 @@ export function buildWall(wall, openings, { maxH = Infinity, selected = false, s
   const ref = { kind: 'wall', id: wall.id };
   const H = Math.min(wall.h, maxH);
   const t = wall.t;
-  const m = new THREE.MeshStandardMaterial({ color: wall.color, roughness: 0.92 });
-  if (selected) { m.emissive.copy(HIGHLIGHT); m.emissiveIntensity = 0.45; }
+  if (wall.type && wall.type !== 'solid') {
+    buildScreen(g, wall, L, H, ref, selected);
+    return g;
+  }
+  const mats = wallMaterials(wall, sides);
+  if (selected) for (const m of mats) { m.emissive.copy(HIGHLIGHT); m.emissiveIntensity = 0.45; }
+  // Brick, stone etc. are mapped in wall-local metres so courses run on across pieces.
+  const texSize = mats.find((m) => m.userData.texSize)?.userData.texSize || 1;
 
   const piece = (x0, x1, y0, y1) => {
     if (x1 - x0 < 1e-4 || y1 - y0 < 1e-4) return;
-    box(g, m, x1 - x0, y1 - y0, t, (x0 + x1) / 2, (y0 + y1) / 2, 0).userData.ref = ref;
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    const mesh = box(g, mats, x1 - x0, y1 - y0, t, cx, cy, 0);
+    metricUV(mesh.geometry, texSize, { x: cx, y: cy, z: 0 });
+    mesh.userData.ref = ref;
   };
 
-  // Wall ends run half a thickness past each endpoint so corners close up.
-  let cursor = -t / 2;
+  // Wall ends run half a thickness past each endpoint so corners close up. A wall
+  // butting into the middle of another (a T) stops at that wall's centre instead,
+  // so its end never shows through the other wall's face.
+  const extA = ends?.a ?? t / 2, extB = ends?.b ?? t / 2;
+  let cursor = -extA;
   for (const { o, c } of fitOpenings(wall, openings)) {
     const x0 = c - o.w / 2, x1 = c + o.w / 2;
     const top = Math.min(o.sill + o.h, wall.h);
@@ -205,17 +156,180 @@ export function buildWall(wall, openings, { maxH = Infinity, selected = false, s
     }
     cursor = x1;
   }
-  piece(cursor, L + t / 2, 0, H);
+  piece(cursor, L + extB, 0, H);
   return g;
 }
 
+// Textures are shared and cached in textures.js, so only geometry and materials go.
 export function disposeTree(obj) {
   obj.traverse((o) => {
     if (!o.isMesh && !o.isLine) return;
     o.geometry.dispose();
-    if (o.userData.ownMap) o.material.map?.dispose();
-    o.material.dispose();
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) m.dispose();
   });
 }
 
 export { itemDef };
+
+// ---- facade screens ----
+
+export const SCREEN_TYPES = {
+  solid: 'Solid wall',
+  'slats-v': 'Vertical slats',
+  'slats-h': 'Horizontal louvres',
+  lattice: 'Lattice (cobogó)',
+};
+
+/** Default member size and spacing per screen type, in metres. */
+export const SCREEN_DEFAULTS = {
+  'slats-v': { member: 0.05, gap: 0.07 },
+  'slats-h': { member: 0.05, gap: 0.09 },
+  lattice: { member: 0.035, gap: 0.11 },
+};
+
+/** Material for a screen: a texture finish if chosen, else the wall colour. */
+function screenMaterial(wall) {
+  const f = wall.finishOut;
+  if (f && f !== 'paint' && TEXTURES[f]) return texturedMaterial(f, { tint: wall.color });
+  return new THREE.MeshStandardMaterial({ color: wall.color, roughness: 0.75 });
+}
+
+/**
+ * A see-through screen made of real members, so it casts striped or chequered
+ * shadows: vertical slats, horizontal louvres, or a lattice of both. Members are
+ * instanced, so a long screen is still one or two draw calls.
+ */
+function buildScreen(g, wall, L, H, ref, selected) {
+  const def = SCREEN_DEFAULTS[wall.type] || SCREEN_DEFAULTS['slats-v'];
+  const member = wall.member || def.member, gap = wall.gap || def.gap;
+  const pitch = member + gap;
+  const depth = wall.t;
+  const m = screenMaterial(wall);
+  if (selected) { m.emissive.copy(HIGHLIGHT); m.emissiveIntensity = 0.45; }
+  const tmp = new THREE.Object3D();
+
+  const instanced = (w, h, d, places) => {
+    if (!places.length) return;
+    const geo = new THREE.BoxGeometry(w, h, d);
+    metricUV(geo, m.userData.texSize || 1);
+    const mesh = new THREE.InstancedMesh(geo, m, places.length);
+    places.forEach(([x, y], i) => {
+      tmp.position.set(x, y, 0);
+      tmp.updateMatrix();
+      mesh.setMatrixAt(i, tmp.matrix);
+    });
+    mesh.castShadow = mesh.receiveShadow = true;
+    mesh.userData.ref = ref;
+    g.add(mesh);
+  };
+
+  // A slim frame top and bottom holds the members, as on real screens.
+  const rail = Math.max(member, 0.05);
+  instanced(L, rail, depth, [[L / 2, rail / 2], [L / 2, H - rail / 2]]);
+  const innerH = H - 2 * rail;
+  if (wall.type === 'slats-v' || wall.type === 'lattice') {
+    const n = Math.max(1, Math.floor((L - member) / pitch));
+    const start = (L - (n * pitch - gap)) / 2 + member / 2;
+    const places = [];
+    for (let i = 0; i < n; i++) places.push([start + i * pitch, rail + innerH / 2]);
+    instanced(member, innerH, depth, places);
+  }
+  if (wall.type === 'slats-h' || wall.type === 'lattice') {
+    const n = Math.max(1, Math.floor((innerH - member) / pitch));
+    const start = rail + (innerH - (n * pitch - gap)) / 2 + member / 2;
+    const places = [];
+    for (let i = 0; i < n; i++) places.push([L / 2, start + i * pitch]);
+    // Louvres are deeper than they are thick and tilt a little, like real ones.
+    instanced(L, member, wall.type === 'slats-h' ? depth : depth * 0.98, places);
+  }
+}
+
+// ---- slabs ----
+
+/** Finishes for the underside of a slab (soffit) and its edge (fascia). */
+export const SOFFIT_FINISHES = {
+  paint: 'Painted plaster',
+  'oak-planks': 'Timber boards',
+  'concrete-wall': 'Board-formed concrete',
+  'concrete-polished': 'Smooth concrete',
+};
+export const FASCIA_FINISHES = {
+  paint: 'Painted',
+  'stucco-white': 'White stucco',
+  'concrete-wall': 'Board-formed concrete',
+  'concrete-polished': 'Smooth concrete',
+};
+export const SLAB_TOPS = {
+  'concrete-polished': 'Concrete',
+  gravel: 'Gravel roof',
+  ...Object.fromEntries(Object.values(FLOOR_GROUPS).flat().filter((k) => k !== 'gravel').map((k) => [k, TEXTURES[k].name])),
+};
+
+const finishMat = (key, color) => (key && key !== 'paint' && TEXTURES[key]
+  ? texturedMaterial(key, { tint: color })
+  : new THREE.MeshStandardMaterial({ color: color || '#f4f2ee', roughness: 0.85 }));
+
+/**
+ * A floor plate or roof. `top` is the height of its upper surface; it hangs down by
+ * its thickness, so a deeper fascia simply drops lower. Top surface, edges and the
+ * soffit underneath each take their own finish.
+ */
+export function buildSlab(slab, top, selected) {
+  const g = new THREE.Group();
+  g.position.set(slab.x, top - slab.t / 2, slab.z);
+  const ref = { kind: 'slab', id: slab.id };
+  const topKey = floorKey(slab.top || 'concrete-polished');
+  const topMat = texturedMaterial(topKey);
+  const fascia = finishMat(slab.fascia || 'paint', slab.color || '#f4f2ee');
+  const soffit = finishMat(slab.soffit || 'paint', slab.color || '#f4f2ee');
+  const mats = [fascia, fascia, topMat, fascia, fascia, fascia];
+  if (selected) for (const m of new Set([...mats, soffit])) { m.emissive.copy(HIGHLIGHT); m.emissiveIntensity = 0.45; }
+
+  const geo = new THREE.BoxGeometry(slab.w, slab.t, slab.d);
+  metricUV(geo, TEXTURES[topKey].size, { x: slab.x, y: top - slab.t / 2, z: slab.z });
+  // Fascia faces use their own texture scale where they have one.
+  if (fascia.userData.texSize) {
+    const fgeo = geo.clone();
+    metricUV(fgeo, fascia.userData.texSize, { x: slab.x, y: top - slab.t / 2, z: slab.z });
+    const uv = geo.attributes.uv, fuv = fgeo.attributes.uv;
+    for (const grp of geo.groups) {
+      if (grp.materialIndex === 2) continue;
+      for (let i = grp.start; i < grp.start + grp.count; i++) {
+        const v = geo.index.getX(i);
+        uv.setXY(v, fuv.getX(v), fuv.getY(v));
+      }
+    }
+    fgeo.dispose();
+  }
+  const body = new THREE.Mesh(geo, mats);
+  body.castShadow = body.receiveShadow = true;
+  body.userData.ref = ref;
+  g.add(body);
+
+  // Soffit: its own surface just below, so timber boards run at their own scale.
+  const sgeo = new THREE.PlaneGeometry(slab.w, slab.d);
+  metricUV(sgeo, soffit.userData.texSize || 1, { x: slab.x, y: slab.z, z: 0 });
+  const under = new THREE.Mesh(sgeo, soffit);
+  under.rotation.x = Math.PI / 2;
+  under.position.y = -slab.t / 2 - 0.002;
+  under.receiveShadow = true;
+  under.userData.ref = ref;
+  g.add(under);
+  return g;
+}
+
+// ---- columns ----
+
+export function buildColumn(col, height, selected) {
+  const size = col.size || 0.2;
+  const m = new THREE.MeshStandardMaterial({ color: col.color || '#5a4a3a', roughness: 0.45, metalness: col.metal === false ? 0 : 0.6 });
+  if (selected) { m.emissive.copy(HIGHLIGHT); m.emissiveIntensity = 0.5; }
+  const geo = col.shape === 'square'
+    ? new THREE.BoxGeometry(size, height, size)
+    : new THREE.CylinderGeometry(size / 2, size / 2, height, 24);
+  const mesh = new THREE.Mesh(geo, m);
+  mesh.position.set(col.x, height / 2, col.z);
+  mesh.castShadow = mesh.receiveShadow = true;
+  mesh.userData.ref = { kind: 'column', id: col.id };
+  return mesh;
+}

@@ -39,8 +39,11 @@
         <button data-view="3d" aria-pressed="true">3D</button>
         <button data-view="2d" aria-pressed="false">Plan</button>
       </div>
-      <button id="wallsBtn" class="btn chip" aria-pressed="false" title="Lower the walls to see inside">Cutaway</button>
+      <div class="seg levels-seg" id="levelSeg" role="group" aria-label="Level"></div>
+      <button id="wallsBtn" class="btn chip" aria-pressed="false" title="Hide everything above this level and lower its walls">Cutaway</button>
       <button id="fitBtn" class="btn chip" title="Fit the plot in view">Fit</button>
+      <button id="structBtn" class="btn chip" aria-pressed="false" title="Check whether the structure would hold up">Structure</button>
+      <button id="presentBtn" class="btn chip" aria-pressed="false" title="Presentation view: ambient occlusion, no grid or dimensions">Present</button>
     </div>
     <div class="hint" id="hint"></div>
   </main>
